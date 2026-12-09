@@ -22,6 +22,9 @@
 #include "protocol.h"
 
 #define MAX_CLIENTS 50          /* maximum users connected at once         */
+#define LOGIN_TIMEOUT 30        /* seconds a new client has to send LOGIN  */
+#define SEND_TIMEOUT   5        /* seconds before a client that does not
+                                   read its messages is disconnected       */
 
 /* Life cycle of one slot of the clients[] array */
 enum { SLOT_FREE = 0,           /* nobody here                             */
@@ -89,11 +92,22 @@ static void refuse_client(socket_t sock, const char *msg)
     send_line(sock, msg);
     FD_ZERO(&readable);
     FD_SET(sock, &readable);
-    timeout.tv_sec  = 1;
+    timeout.tv_sec  = LOGIN_TIMEOUT;   /* the user needs time to type the
+                                          name and code before LOGIN is sent */
     timeout.tv_usec = 0;
     if (select((int)sock + 1, &readable, NULL, NULL, &timeout) > 0)
         recv(sock, discard, sizeof discard, 0);
     CLOSE_SOCKET(sock);
+}
+
+/* refuse_thread: runs refuse_client() in its own thread, so waiting for the
+ * refused client never blocks the accept() loop in main(). */
+static void *refuse_thread(void *arg)
+{
+    socket_t sock = *(socket_t *)arg;
+    free(arg);
+    refuse_client(sock, "ERR Server is full, try again later");
+    return NULL;
 }
 
 /* ------------------------------------------------------------------------
@@ -102,11 +116,21 @@ static void refuse_client(socket_t sock, const char *msg)
  * same time (which could mix their bytes) and that the slot is not closed
  * while we are writing to it.
  * ---------------------------------------------------------------------- */
+static void send_locked(Client *c, const char *msg)
+{
+    /* Caller holds clients_lock. If the send fails or times out (client
+     * stopped reading), shut the socket down: that makes the client's own
+     * thread get an error from recv() and remove it. Nobody can freeze the
+     * server by not reading. */
+    if (send_line(c->sock, msg) < 0)
+        shutdown(c->sock, SHUTDOWN_BOTH);
+}
+
 static void send_to(Client *c, const char *msg)
 {
     pthread_mutex_lock(&clients_lock);
     if (c->state != SLOT_FREE)
-        send_line(c->sock, msg);
+        send_locked(c, msg);
     pthread_mutex_unlock(&clients_lock);
 }
 
@@ -122,7 +146,7 @@ static void broadcast_room(const char *room, const char *msg, const Client *skip
     for (i = 0; i < MAX_CLIENTS; i++) {
         Client *o = &clients[i];
         if (o->state == SLOT_ONLINE && o != skip && strcmp(o->room, room) == 0)
-            send_line(o->sock, msg);
+            send_locked(o, msg);
     }
     pthread_mutex_unlock(&clients_lock);
 }
@@ -337,9 +361,9 @@ static void private_message(Client *c, const char *to, const char *text)
         send_to(c, "ERR You cannot send a private message to yourself");
     } else {
         snprintf(out, sizeof out, "[private from %s] %s", c->name, text);
-        send_line(target->sock, out);
+        send_locked(target, out);
         snprintf(out, sizeof out, "[private to %s] %s", target->name, text);
-        send_line(c->sock, out);
+        send_locked(c, out);
         pthread_mutex_unlock(&clients_lock);
     }
 }
@@ -419,10 +443,14 @@ static void *client_thread(void *arg)
     char    line[MAX_LINE], out[MAX_OUT];
     int     n;
 
+    /* A client has LOGIN_TIMEOUT seconds to log in; otherwise it could hold
+     * a slot forever without doing anything. Sends never block > SEND_TIMEOUT. */
+    set_socket_timeouts(c->sock, LOGIN_TIMEOUT, SEND_TIMEOUT);
     if (handle_login(c) < 0) {                     /* login failed          */
         remove_client(c);
         return NULL;
     }
+    set_socket_timeouts(c->sock, 0, SEND_TIMEOUT); /* chatting: no recv limit */
 
     log_event("%s logged in from %s:%d", c->name, c->ip, c->port);
     snprintf(out, sizeof out,
@@ -532,8 +560,17 @@ int main(int argc, char *argv[])
         pthread_mutex_unlock(&clients_lock);
 
         if (slot == NULL) {                        /* server is full        */
-            refuse_client(client_sock, "ERR Server is full, try again later");
+            socket_t *arg = malloc(sizeof *arg);
             log_event("connection refused: server full");
+            if (arg != NULL) {
+                *arg = client_sock;
+                if (pthread_create(&tid, NULL, refuse_thread, arg) == 0) {
+                    pthread_detach(tid);
+                    continue;
+                }
+                free(arg);
+            }
+            CLOSE_SOCKET(client_sock);             /* could not start thread */
             continue;
         }
 

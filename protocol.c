@@ -138,6 +138,29 @@ char *next_token(char **cursor)
 }
 
 /* ------------------------------------------------------------------------
+ * set_socket_timeouts
+ * Sets how long recv() / send() may block on this socket (0 = no limit).
+ * When the time runs out the call fails, so recv_line()/send_line() return
+ * -1 and the caller treats it like a lost connection.
+ *  - Windows wants the time as a DWORD in milliseconds.
+ *  - Linux/macOS want a struct timeval.
+ * ---------------------------------------------------------------------- */
+void set_socket_timeouts(socket_t sock, int recv_seconds, int send_seconds)
+{
+#ifdef _WIN32
+    DWORD r = (DWORD)recv_seconds * 1000, s = (DWORD)send_seconds * 1000;
+    setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, (const char *)&r, sizeof r);
+    setsockopt(sock, SOL_SOCKET, SO_SNDTIMEO, (const char *)&s, sizeof s);
+#else
+    struct timeval r, s;
+    r.tv_sec = recv_seconds; r.tv_usec = 0;
+    s.tv_sec = send_seconds; s.tv_usec = 0;
+    setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &r, sizeof r);
+    setsockopt(sock, SOL_SOCKET, SO_SNDTIMEO, &s, sizeof s);
+#endif
+}
+
+/* ------------------------------------------------------------------------
  * send_all
  * send() may transmit FEWER bytes than requested (TCP is a byte stream), so
  * we repeat until all "len" bytes have gone out.

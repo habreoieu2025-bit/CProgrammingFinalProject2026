@@ -44,5 +44,6 @@ char    *next_token(char **cursor);                     /* split by spaces */
 int      send_all(socket_t sock, const char *data, size_t len);
 int      send_line(socket_t sock, const char *text);
 int      recv_line(socket_t sock, char *buf, size_t size);
+void     set_socket_timeouts(socket_t sock, int recv_seconds, int send_seconds);
 
 #endif /* PROTOCOL_H */

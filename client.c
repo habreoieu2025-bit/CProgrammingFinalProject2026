@@ -42,7 +42,7 @@ static void *receiver_thread(void *arg)
         printf("\r[Disconnected from the server]\n");
         fflush(stdout);
         net_cleanup();
-        exit(0);
+        exit(1);                                   /* failure exit code     */
     }
     return NULL;
 }
@@ -66,11 +66,13 @@ static int read_input(const char *prompt, char *buf, size_t size)
     len = strlen(buf);
     if (len > 0 && buf[len - 1] == '\n') {
         buf[--len] = '\0';
-    } else {                                       /* no '\n': line too long */
-        int ch;
-        while ((ch = getchar()) != '\n' && ch != EOF)
-            ;                                      /* throw the rest away   */
-        printf("(line too long, it was cut to %d characters)\n", (int)size - 1);
+    } else {                                       /* no '\n' in the buffer */
+        int ch = getchar();
+        if (ch != '\n' && ch != EOF) {             /* really too long       */
+            while (ch != '\n' && ch != EOF)
+                ch = getchar();                    /* throw the rest away   */
+            printf("(line too long, it was cut to %d characters)\n", (int)size - 1);
+        }                                          /* else: line fit exactly */
     }
     if (len > 0 && buf[len - 1] == '\r')           /* Windows line ending   */
         buf[--len] = '\0';
@@ -132,11 +134,20 @@ int main(int argc, char *argv[])
     printf("Connected to %s:%d\n", ip, port);
 
     /* 3. Log in: ask for a name and (optionally) the server access code.
-     *    Only the HASH of the access code is sent, never the text itself. */
-    if (read_input("Username: ", name, sizeof name) <= 0) {
-        CLOSE_SOCKET(sock);
-        net_cleanup();
-        return 1;
+     *    Only the HASH of the access code is sent, never the text itself.
+     *    The name is checked here first: a space in it would break the
+     *    LOGIN line and the server would report a misleading error. */
+    for (;;) {
+        int n = read_input("Username: ", name, sizeof name);
+        if (n < 0) {                               /* end of input          */
+            CLOSE_SOCKET(sock);
+            net_cleanup();
+            return 1;
+        }
+        if (is_valid_name(name, NAME_MAXLEN))
+            break;
+        printf("Invalid username: use 1-%d letters, digits, _ or - (no spaces).\n",
+               NAME_MAXLEN);
     }
     if (read_input("Access code (press Enter if none): ", code, sizeof code) < 0)
         code[0] = '\0';

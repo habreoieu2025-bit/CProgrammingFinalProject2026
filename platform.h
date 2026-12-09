@@ -19,6 +19,7 @@
     typedef int    addrlen_t;           /* type of the address-length value  */
     #define CLOSE_SOCKET(s) closesocket(s)
     #define INVALID_SOCK    INVALID_SOCKET
+    #define SHUTDOWN_BOTH   SD_BOTH
 #else
     #include <sys/types.h>
     #include <sys/select.h>
@@ -31,6 +32,7 @@
     typedef socklen_t addrlen_t;
     #define CLOSE_SOCKET(s) close(s)
     #define INVALID_SOCK    (-1)
+    #define SHUTDOWN_BOTH   SHUT_RDWR
 #endif
 
 #endif /* PLATFORM_H */
